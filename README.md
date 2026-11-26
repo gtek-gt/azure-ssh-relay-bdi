@@ -50,7 +50,11 @@ az deployment group create -g rg-intermediario -n main -f main.bicep -p main.bic
 
 [![Desplegar en Azure](https://aka.ms/deploytoazurebutton)](https://portal.azure.com/#create/Microsoft.Template/uri/https%3A%2F%2Fraw.githubusercontent.com%2Fgtek-gt%2Fazure-ssh-relay-bdi%2Fmain%2Fmain.json)
 
-O bien, en el portal: *Deploy a custom template* → *Build your own template* → *Load file* → `main.json`. Complete los parámetros `tunelCidrs` y `relayClaveSshAdmin`.
+O bien, en el portal: *Deploy a custom template* → *Build your own template* → *Load file* → `main.json`. En el formulario:
+
+* `Tunel Cidrs` es una lista: escriba `["203.0.113.10/32"]` con su IP de salida.
+* En *Origen de clave pública SSH* elija la opción de clave pública existente y pegue la del administrador, no *Generar un par de claves nuevo*.
+* Los pasos de *Después del despliegue* se ejecutan desde Cloud Shell (Bash): ábralo, clone el repositorio y siga desde ahí.
 
 ## Después del despliegue
 
@@ -109,7 +113,9 @@ Mientras el servidor local no abra el túnel, el resultado es `TUNEL CERRADO (no
 
 | Síntoma | Qué hacer |
 |---|---|
-| `SkuNotAvailable` | Cambie `relayTamano` (otro de 2 vCPU y 4 GB) o `ubicacion` |
+| `SkuNotAvailable` | Cambie `relayTamano` (por ejemplo `Standard_B2als_v2`) o `ubicacion` |
+| `QuotaExceeded` | Falta cupo de vCPU o de IP públicas en la región: solicite un aumento o use otra región |
+| `RequestDisallowedByPolicy` | Una política de Azure rechaza el recurso; el error indica cuál. Ajuste `etiquetas`, `ubicacion` o `relayTamano` según lo que exija, o `cifradoEnHost = true` si exige cifrado en el host |
 | `encryptionAtHost … not enabled` | Use `cifradoEnHost = false`, o registre `Microsoft.Compute/EncryptionAtHost` en la suscripción |
 | `huella-relay.sh`: el servidor no terminó de configurarse | Espere unos minutos y repita |
 | `verificar.sh`: `SIN LLAVE REGISTRADA` | Registre la llave de ese rol (paso 2) |
