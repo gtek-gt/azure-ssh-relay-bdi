@@ -1,0 +1,12 @@
+# Parámetros del despliegue: contienen la llave del administrador y la IP de salida
+*.bicepparam
+!*.bicepparam.ejemplo
+
+# Llaves privadas y archivos de trabajo
+*.pem
+*.key
+id_*
+*_ed25519
+*_rsa
+known_hosts*
+.DS_Store

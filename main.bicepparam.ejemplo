@@ -1,0 +1,34 @@
+// Copie este archivo como main.bicepparam y complete los valores marcados con <...>.
+using 'main.bicep'
+
+param prefijo = 'rpkit'
+
+// --- Red: nueva (crearRed = true) o una subred existente
+param crearRed = true
+param redPrefijo = '10.60.0.0/24'
+param subredRelayPrefijo = '10.60.0.0/27'
+// Solo si crearRed = false:
+// param subredRelayIdExistente = '/subscriptions/<id>/resourceGroups/<rg>/providers/Microsoft.Network/virtualNetworks/<vnet>/subnets/<subred>'
+
+// --- Acceso
+// bdiCidrs ya trae por omision las 11 IP de BDI (region Ohio). Solo descomente si su cuenta de BDI es de otra region.
+// param bdiCidrs = [ '<ip>/32' ]
+// IP publica de SALIDA de la red de origen (la del firewall desde el que el servidor local abre el tunel). OBLIGATORIO.
+param tunelCidrs = [
+  '<ip-publica-de-salida>/32'
+]
+// Rangos de su equipo de administracion para entrar por SSH al relay (opcional).
+param adminCidrs = []
+param puertoTunel = 11433
+
+// --- Maquina
+param adminUsuario = 'rpadmin'
+param relayClaveSshAdmin = '<contenido de su clave publica ssh-ed25519 o ssh-rsa>'
+param claveBdi = ''                   // la llave publica de BDI que entrega Guatemaltek; tambien se puede registrar despues
+param relayTamano = 'Standard_B2s'    // 2 vCPU, 4 GB
+param cifradoEnHost = false           // true si la suscripcion tiene registrada Microsoft.Compute/EncryptionAtHost
+
+// --- Imagen endurecida CIS (opcional): descomente y complete con los datos que devuelva
+//     az vm image list --publisher center-for-internet-security-inc --all -o table
+// param imagenRelay = { publisher: '<publisher>', offer: '<offer>', sku: '<sku>', version: 'latest' }
+// param planRelay = { name: '<sku>', product: '<offer>', publisher: '<publisher>' }

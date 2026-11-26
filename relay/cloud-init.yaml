@@ -1,0 +1,117 @@
+#cloud-config
+# Servidor intermediario (relay SSH, Ubuntu). Plantilla: main.bicep sustituye los marcadores __X__ antes de enviarla como customData.
+# Solo hace reenvio de puertos por SSH: los usuarios de servicio no tienen shell y no hay secretos en este archivo.
+# Usuarios de servicio: `bdi` (BDI entra por SSH) y `tunel` (el servidor local abre el tunel inverso).
+package_update: true
+package_upgrade: true
+packages:
+  - ufw
+  - unattended-upgrades
+
+users:
+  - default
+  - name: bdi
+    gecos: Servicio - acceso de BDI al tunel
+    shell: /usr/sbin/nologin
+    lock_passwd: true
+    create_groups: false
+  - name: tunel
+    gecos: Servicio - tunel inverso del servidor local
+    shell: /usr/sbin/nologin
+    lock_passwd: true
+    create_groups: false
+
+write_files:
+  - path: /etc/ssh/sshd_config.d/10-rp-relay.conf
+    permissions: '0644'
+    content: |
+      # Gestionado por el kit. Endurece sshd y limita a los dos usuarios de servicio a UN solo puerto de loopback.
+      PasswordAuthentication no
+      KbdInteractiveAuthentication no
+      PermitRootLogin no
+      PubkeyAuthentication yes
+      X11Forwarding no
+      AllowAgentForwarding no
+      PermitTunnel no
+      GatewayPorts no
+      MaxAuthTries 3
+      LoginGraceTime 30
+      ClientAliveInterval 30
+      ClientAliveCountMax 3
+      LogLevel VERBOSE
+      AllowUsers __ADMIN_USER__ bdi tunel
+
+      # El servidor local abre el tunel INVERSO: solo puede escuchar en loopback del relay, en el puerto del tunel.
+      Match User tunel
+          AllowTcpForwarding remote
+          PermitListen 127.0.0.1:__TUNNEL_PORT__
+          PermitOpen none
+
+      # BDI entra por SSH y solo puede alcanzar ese mismo puerto de loopback.
+      Match User bdi
+          AllowTcpForwarding local
+          PermitOpen 127.0.0.1:__TUNNEL_PORT__
+          PermitListen none
+
+  - path: /etc/apt/apt.conf.d/20auto-upgrades
+    permissions: '0644'
+    content: |
+      APT::Periodic::Update-Package-Lists "1";
+      APT::Periodic::Unattended-Upgrade "1";
+
+  - path: /etc/rp/tunnel_port
+    permissions: '0644'
+    content: "__TUNNEL_PORT__"
+
+  # Direcciones de origen permitidas por rol (campo from= de la llave). Vacio = sin restriccion adicional.
+  - path: /etc/rp/from_bdi
+    permissions: '0644'
+    content: "__FROM_BDI__"
+
+  - path: /etc/rp/from_tunel
+    permissions: '0644'
+    content: "__FROM_TUNEL__"
+
+  - path: /etc/rp/bdi.pub
+    permissions: '0600'
+    content: "__BDI_PUBKEY__"
+
+  # Registra (o rota) la clave publica de un rol. Un rol = una clave. Uso: sudo rp-registrar-clave tunel|bdi 'ssh-ed25519 AAAA...'
+  - path: /usr/local/sbin/rp-registrar-clave
+    permissions: '0750'
+    content: |
+      #!/bin/bash
+      set -euo pipefail
+      ROL=${1:-}; CLAVE=${2:-}
+      PUERTO=$(cat /etc/rp/tunnel_port)
+      case "$ROL" in
+        tunel) USUARIO=tunel; OPCIONES="restrict,port-forwarding,permitlisten=\"127.0.0.1:${PUERTO}\"" ;;
+        bdi)   USUARIO=bdi;   OPCIONES="restrict,port-forwarding,permitopen=\"127.0.0.1:${PUERTO}\"" ;;
+        *) echo "uso: rp-registrar-clave tunel|bdi '<clave publica OpenSSH>'" >&2; exit 2 ;;
+      esac
+      # from=: solo las direcciones/redes de /etc/rp/from_<rol> pueden usar la llave (ademas del NSG).
+      FROM=$(tr -d '[:space:]' < "/etc/rp/from_${ROL}" 2>/dev/null || true)
+      if [ -n "$FROM" ]; then
+        [[ "$FROM" =~ ^[0-9A-Za-z.:/,*?-]+$ ]] || { echo "ERROR: /etc/rp/from_${ROL} contiene caracteres no validos" >&2; exit 4; }
+        OPCIONES="from=\"${FROM}\",${OPCIONES}"
+      fi
+      # Solo se aceptan los dos primeros campos (tipo + base64): el comentario se descarta y no se admiten opciones en la clave.
+      TIPO=$(echo "$CLAVE" | awk '{print $1}'); DATO=$(echo "$CLAVE" | awk '{print $2}')
+      if ! [[ "$TIPO" =~ ^(ssh-ed25519|ssh-rsa|ecdsa-sha2-nistp(256|384|521))$ ]] || ! [[ "$DATO" =~ ^[A-Za-z0-9+/=]+$ ]]; then
+        echo "ERROR: formato de clave publica no valido" >&2; exit 3
+      fi
+      TMP=$(mktemp); echo "$TIPO $DATO" > "$TMP"
+      ssh-keygen -l -f "$TMP" >/dev/null || { rm -f "$TMP"; echo "ERROR: la clave no se pudo leer" >&2; exit 3; }
+      HUELLA=$(ssh-keygen -l -f "$TMP" | awk '{print $2}'); rm -f "$TMP"
+      DIR=/home/$USUARIO/.ssh; install -d -m 700 -o "$USUARIO" -g "$USUARIO" "$DIR"
+      [ -f "$DIR/authorized_keys" ] && cp -p "$DIR/authorized_keys" "$DIR/authorized_keys.bak-$(date -u +%Y%m%dT%H%M%SZ)"
+      echo "$OPCIONES $TIPO $DATO rp-$ROL" > "$DIR/authorized_keys"
+      chown "$USUARIO:$USUARIO" "$DIR/authorized_keys"; chmod 600 "$DIR/authorized_keys"
+      echo "clave registrada para $USUARIO ($ROL): $HUELLA${FROM:+  [from=$FROM]}"
+
+runcmd:
+  - [ bash, -c, "sshd -t && systemctl reload ssh" ]
+  - [ bash, -c, "ufw default deny incoming && ufw default allow outgoing && ufw allow 22/tcp && ufw --force enable" ]
+  - [ bash, -c, "if [ -s /etc/rp/bdi.pub ]; then /usr/local/sbin/rp-registrar-clave bdi \"$(cat /etc/rp/bdi.pub)\"; fi" ]
+  - [ bash, -c, "rm -f /etc/rp/bdi.pub" ]
+  - [ bash, -c, "sshd -T -C user=tunel,host=localhost,addr=127.0.0.1 | grep -Ei '^(allowtcpforwarding|permitlisten|permitopen|passwordauthentication) ' > /var/log/rp-relay-verificacion.txt; sshd -T -C user=bdi,host=localhost,addr=127.0.0.1 | grep -Ei '^(allowtcpforwarding|permitlisten|permitopen) ' >> /var/log/rp-relay-verificacion.txt" ]

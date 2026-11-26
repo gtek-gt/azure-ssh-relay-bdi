@@ -1,0 +1,325 @@
+{
+  "$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentTemplate.json#",
+  "contentVersion": "1.0.0.0",
+  "metadata": {
+    "_generator": {
+      "name": "bicep",
+      "version": "0.49.2.45890",
+      "templateHash": "16055544754991843657"
+    }
+  },
+  "parameters": {
+    "prefijo": {
+      "type": "string",
+      "defaultValue": "rpkit",
+      "minLength": 3,
+      "maxLength": 8,
+      "metadata": {
+        "description": "Prefijo corto para nombrar los recursos (3 a 8 caracteres: minusculas y numeros)."
+      }
+    },
+    "ubicacion": {
+      "type": "string",
+      "defaultValue": "[resourceGroup().location]"
+    },
+    "etiquetas": {
+      "type": "object",
+      "defaultValue": {
+        "proyecto": "replicacion-erp",
+        "componente": "servidor-intermediario"
+      }
+    },
+    "crearRed": {
+      "type": "bool",
+      "defaultValue": true,
+      "metadata": {
+        "description": "true: crea una red nueva. false: usa una subred existente (indicar su ID)."
+      }
+    },
+    "redPrefijo": {
+      "type": "string",
+      "defaultValue": "10.60.0.0/24",
+      "metadata": {
+        "description": "Espacio de direcciones de la red nueva (solo si crearRed = true)."
+      }
+    },
+    "subredRelayPrefijo": {
+      "type": "string",
+      "defaultValue": "10.60.0.0/27",
+      "metadata": {
+        "description": "Prefijo de la subred del relay (solo si crearRed = true)."
+      }
+    },
+    "subredRelayIdExistente": {
+      "type": "string",
+      "defaultValue": "",
+      "metadata": {
+        "description": "ID de la subred existente del relay (solo si crearRed = false)."
+      }
+    },
+    "bdiCidrs": {
+      "type": "array",
+      "defaultValue": [
+        "52.14.86.20/32",
+        "18.189.37.227/32",
+        "3.128.140.195/32",
+        "3.133.254.78/32",
+        "3.140.130.150/32",
+        "18.189.71.61/32",
+        "3.12.232.75/32",
+        "18.220.213.133/32",
+        "3.19.88.221/32",
+        "52.14.192.86/32",
+        "13.58.140.165/32"
+      ],
+      "minLength": 1,
+      "metadata": {
+        "description": "IP de BDI: 11 direcciones de la region Ohio (cuenta de BDI con URL console.rivery.io). Boomi las publica y puede cambiarlas. Origen permitido en el NSG y en from= de la llave de BDI. Cambielas solo si su cuenta de BDI es de otra region."
+      }
+    },
+    "tunelCidrs": {
+      "type": "array",
+      "minLength": 1,
+      "metadata": {
+        "description": "IP publica de SALIDA de la red de origen (la del firewall desde el que el servidor local abre el tunel), por ejemplo 203.0.113.10/32. Origen permitido en el NSG y en from= de la llave del tunel. OBLIGATORIO."
+      }
+    },
+    "adminCidrs": {
+      "type": "array",
+      "defaultValue": [],
+      "metadata": {
+        "description": "Rangos CIDR de administracion con acceso SSH al relay (opcional; hay otras vias: Run Command, consola serie)."
+      }
+    },
+    "puertoTunel": {
+      "type": "int",
+      "defaultValue": 11433,
+      "metadata": {
+        "description": "Puerto de loopback del relay donde queda expuesta la pasarela (el tunel inverso lo abre; BDI lo consume). Valor por omision: 11433."
+      }
+    },
+    "adminUsuario": {
+      "type": "string",
+      "defaultValue": "rpadmin"
+    },
+    "relayClaveSshAdmin": {
+      "type": "string",
+      "metadata": {
+        "description": "Clave PUBLICA SSH del administrador del relay (ssh-ed25519 o ssh-rsa)."
+      }
+    },
+    "claveBdi": {
+      "type": "string",
+      "defaultValue": "",
+      "metadata": {
+        "description": "Clave publica SSH de BDI (la entrega Guatemaltek). Opcional ahora; puede registrarse despues con herramientas/registrar-clave.sh."
+      }
+    },
+    "relayTamano": {
+      "type": "string",
+      "defaultValue": "Standard_B2s",
+      "metadata": {
+        "description": "Tamano de la maquina (2 vCPU y 4 GB de memoria por omision)."
+      }
+    },
+    "cifradoEnHost": {
+      "type": "bool",
+      "defaultValue": false,
+      "metadata": {
+        "description": "Cifrado de extremo a extremo en el host. Requiere registrar la funcion Microsoft.Compute/EncryptionAtHost en la suscripcion."
+      }
+    },
+    "imagenRelay": {
+      "type": "object",
+      "defaultValue": {
+        "publisher": "Canonical",
+        "offer": "0001-com-ubuntu-server-jammy",
+        "sku": "22_04-lts-gen2",
+        "version": "latest"
+      },
+      "metadata": {
+        "description": "Imagen del relay. Ubuntu Server 22.04 LTS por omision. Debe ser Gen2 (Trusted Launch). Para una imagen endurecida CIS indique aqui su publisher/offer/sku y en planRelay su plan."
+      }
+    },
+    "planRelay": {
+      "type": "object",
+      "defaultValue": {},
+      "metadata": {
+        "description": "Plan de Marketplace del relay ({name, product, publisher}); vacio si la imagen no lo exige. Las imagenes CIS lo exigen."
+      }
+    }
+  },
+  "variables": {
+    "$fxv#0": "#cloud-config\n# Servidor intermediario (relay SSH, Ubuntu). Plantilla: main.bicep sustituye los marcadores __X__ antes de enviarla como customData.\n# Solo hace reenvio de puertos por SSH: los usuarios de servicio no tienen shell y no hay secretos en este archivo.\n# Usuarios de servicio: `bdi` (BDI entra por SSH) y `tunel` (el servidor local abre el tunel inverso).\npackage_update: true\npackage_upgrade: true\npackages:\n  - ufw\n  - unattended-upgrades\n\nusers:\n  - default\n  - name: bdi\n    gecos: Servicio - acceso de BDI al tunel\n    shell: /usr/sbin/nologin\n    lock_passwd: true\n    create_groups: false\n  - name: tunel\n    gecos: Servicio - tunel inverso del servidor local\n    shell: /usr/sbin/nologin\n    lock_passwd: true\n    create_groups: false\n\nwrite_files:\n  - path: /etc/ssh/sshd_config.d/10-rp-relay.conf\n    permissions: '0644'\n    content: |\n      # Gestionado por el kit. Endurece sshd y limita a los dos usuarios de servicio a UN solo puerto de loopback.\n      PasswordAuthentication no\n      KbdInteractiveAuthentication no\n      PermitRootLogin no\n      PubkeyAuthentication yes\n      X11Forwarding no\n      AllowAgentForwarding no\n      PermitTunnel no\n      GatewayPorts no\n      MaxAuthTries 3\n      LoginGraceTime 30\n      ClientAliveInterval 30\n      ClientAliveCountMax 3\n      LogLevel VERBOSE\n      AllowUsers __ADMIN_USER__ bdi tunel\n\n      # El servidor local abre el tunel INVERSO: solo puede escuchar en loopback del relay, en el puerto del tunel.\n      Match User tunel\n          AllowTcpForwarding remote\n          PermitListen 127.0.0.1:__TUNNEL_PORT__\n          PermitOpen none\n\n      # BDI entra por SSH y solo puede alcanzar ese mismo puerto de loopback.\n      Match User bdi\n          AllowTcpForwarding local\n          PermitOpen 127.0.0.1:__TUNNEL_PORT__\n          PermitListen none\n\n  - path: /etc/apt/apt.conf.d/20auto-upgrades\n    permissions: '0644'\n    content: |\n      APT::Periodic::Update-Package-Lists \"1\";\n      APT::Periodic::Unattended-Upgrade \"1\";\n\n  - path: /etc/rp/tunnel_port\n    permissions: '0644'\n    content: \"__TUNNEL_PORT__\"\n\n  # Direcciones de origen permitidas por rol (campo from= de la llave). Vacio = sin restriccion adicional.\n  - path: /etc/rp/from_bdi\n    permissions: '0644'\n    content: \"__FROM_BDI__\"\n\n  - path: /etc/rp/from_tunel\n    permissions: '0644'\n    content: \"__FROM_TUNEL__\"\n\n  - path: /etc/rp/bdi.pub\n    permissions: '0600'\n    content: \"__BDI_PUBKEY__\"\n\n  # Registra (o rota) la clave publica de un rol. Un rol = una clave. Uso: sudo rp-registrar-clave tunel|bdi 'ssh-ed25519 AAAA...'\n  - path: /usr/local/sbin/rp-registrar-clave\n    permissions: '0750'\n    content: |\n      #!/bin/bash\n      set -euo pipefail\n      ROL=${1:-}; CLAVE=${2:-}\n      PUERTO=$(cat /etc/rp/tunnel_port)\n      case \"$ROL\" in\n        tunel) USUARIO=tunel; OPCIONES=\"restrict,port-forwarding,permitlisten=\\\"127.0.0.1:${PUERTO}\\\"\" ;;\n        bdi)   USUARIO=bdi;   OPCIONES=\"restrict,port-forwarding,permitopen=\\\"127.0.0.1:${PUERTO}\\\"\" ;;\n        *) echo \"uso: rp-registrar-clave tunel|bdi '<clave publica OpenSSH>'\" >&2; exit 2 ;;\n      esac\n      # from=: solo las direcciones/redes de /etc/rp/from_<rol> pueden usar la llave (ademas del NSG).\n      FROM=$(tr -d '[:space:]' < \"/etc/rp/from_${ROL}\" 2>/dev/null || true)\n      if [ -n \"$FROM\" ]; then\n        [[ \"$FROM\" =~ ^[0-9A-Za-z.:/,*?-]+$ ]] || { echo \"ERROR: /etc/rp/from_${ROL} contiene caracteres no validos\" >&2; exit 4; }\n        OPCIONES=\"from=\\\"${FROM}\\\",${OPCIONES}\"\n      fi\n      # Solo se aceptan los dos primeros campos (tipo + base64): el comentario se descarta y no se admiten opciones en la clave.\n      TIPO=$(echo \"$CLAVE\" | awk '{print $1}'); DATO=$(echo \"$CLAVE\" | awk '{print $2}')\n      if ! [[ \"$TIPO\" =~ ^(ssh-ed25519|ssh-rsa|ecdsa-sha2-nistp(256|384|521))$ ]] || ! [[ \"$DATO\" =~ ^[A-Za-z0-9+/=]+$ ]]; then\n        echo \"ERROR: formato de clave publica no valido\" >&2; exit 3\n      fi\n      TMP=$(mktemp); echo \"$TIPO $DATO\" > \"$TMP\"\n      ssh-keygen -l -f \"$TMP\" >/dev/null || { rm -f \"$TMP\"; echo \"ERROR: la clave no se pudo leer\" >&2; exit 3; }\n      HUELLA=$(ssh-keygen -l -f \"$TMP\" | awk '{print $2}'); rm -f \"$TMP\"\n      DIR=/home/$USUARIO/.ssh; install -d -m 700 -o \"$USUARIO\" -g \"$USUARIO\" \"$DIR\"\n      [ -f \"$DIR/authorized_keys\" ] && cp -p \"$DIR/authorized_keys\" \"$DIR/authorized_keys.bak-$(date -u +%Y%m%dT%H%M%SZ)\"\n      echo \"$OPCIONES $TIPO $DATO rp-$ROL\" > \"$DIR/authorized_keys\"\n      chown \"$USUARIO:$USUARIO\" \"$DIR/authorized_keys\"; chmod 600 \"$DIR/authorized_keys\"\n      echo \"clave registrada para $USUARIO ($ROL): $HUELLA${FROM:+  [from=$FROM]}\"\n\nruncmd:\n  - [ bash, -c, \"sshd -t && systemctl reload ssh\" ]\n  - [ bash, -c, \"ufw default deny incoming && ufw default allow outgoing && ufw allow 22/tcp && ufw --force enable\" ]\n  - [ bash, -c, \"if [ -s /etc/rp/bdi.pub ]; then /usr/local/sbin/rp-registrar-clave bdi \\\"$(cat /etc/rp/bdi.pub)\\\"; fi\" ]\n  - [ bash, -c, \"rm -f /etc/rp/bdi.pub\" ]\n  - [ bash, -c, \"sshd -T -C user=tunel,host=localhost,addr=127.0.0.1 | grep -Ei '^(allowtcpforwarding|permitlisten|permitopen|passwordauthentication) ' > /var/log/rp-relay-verificacion.txt; sshd -T -C user=bdi,host=localhost,addr=127.0.0.1 | grep -Ei '^(allowtcpforwarding|permitlisten|permitopen) ' >> /var/log/rp-relay-verificacion.txt\" ]\n",
+    "nombreRelay": "[format('{0}-relay', parameters('prefijo'))]",
+    "nombreRed": "[format('{0}-vnet', parameters('prefijo'))]",
+    "cloudInitRelay": "[replace(replace(replace(replace(replace(variables('$fxv#0'), '__ADMIN_USER__', parameters('adminUsuario')), '__TUNNEL_PORT__', string(parameters('puertoTunel'))), '__BDI_PUBKEY__', trim(replace(replace(parameters('claveBdi'), '\n', ''), '\r', ''))), '__FROM_BDI__', join(parameters('bdiCidrs'), ',')), '__FROM_TUNEL__', join(parameters('tunelCidrs'), ','))]",
+    "subredRelayId": "[if(parameters('crearRed'), resourceId('Microsoft.Network/virtualNetworks/subnets', variables('nombreRed'), 'relay'), parameters('subredRelayIdExistente'))]",
+    "reglaAdmin": "[if(empty(parameters('adminCidrs')), createArray(), createArray(createObject('name', 'ssh-de-administracion', 'properties', createObject('priority', 120, 'direction', 'Inbound', 'access', 'Allow', 'protocol', 'Tcp', 'sourcePortRange', '*', 'sourceAddressPrefixes', parameters('adminCidrs'), 'destinationAddressPrefix', '*', 'destinationPortRange', '22'))))]"
+  },
+  "resources": [
+    {
+      "type": "Microsoft.Network/networkSecurityGroups",
+      "apiVersion": "2024-05-01",
+      "name": "[format('{0}-nsg-relay', parameters('prefijo'))]",
+      "location": "[parameters('ubicacion')]",
+      "tags": "[parameters('etiquetas')]",
+      "properties": {
+        "securityRules": "[concat(createArray(createObject('name', 'ssh-de-bdi', 'properties', createObject('priority', 100, 'direction', 'Inbound', 'access', 'Allow', 'protocol', 'Tcp', 'sourcePortRange', '*', 'sourceAddressPrefixes', parameters('bdiCidrs'), 'destinationAddressPrefix', '*', 'destinationPortRange', '22')), createObject('name', 'ssh-del-tunel', 'properties', createObject('priority', 110, 'direction', 'Inbound', 'access', 'Allow', 'protocol', 'Tcp', 'sourcePortRange', '*', 'sourceAddressPrefixes', parameters('tunelCidrs'), 'destinationAddressPrefix', '*', 'destinationPortRange', '22')), createObject('name', 'denegar-todo-entrada', 'properties', createObject('priority', 4000, 'direction', 'Inbound', 'access', 'Deny', 'protocol', '*', 'sourcePortRange', '*', 'sourceAddressPrefix', '*', 'destinationAddressPrefix', '*', 'destinationPortRange', '*'))), variables('reglaAdmin'))]"
+      }
+    },
+    {
+      "condition": "[parameters('crearRed')]",
+      "type": "Microsoft.Network/virtualNetworks",
+      "apiVersion": "2024-05-01",
+      "name": "[variables('nombreRed')]",
+      "location": "[parameters('ubicacion')]",
+      "tags": "[parameters('etiquetas')]",
+      "properties": {
+        "addressSpace": {
+          "addressPrefixes": [
+            "[parameters('redPrefijo')]"
+          ]
+        },
+        "subnets": [
+          {
+            "name": "relay",
+            "properties": {
+              "addressPrefix": "[parameters('subredRelayPrefijo')]"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "type": "Microsoft.Network/publicIPAddresses",
+      "apiVersion": "2024-05-01",
+      "name": "[format('{0}-pip-relay', parameters('prefijo'))]",
+      "location": "[parameters('ubicacion')]",
+      "tags": "[parameters('etiquetas')]",
+      "sku": {
+        "name": "Standard"
+      },
+      "properties": {
+        "publicIPAllocationMethod": "Static",
+        "publicIPAddressVersion": "IPv4"
+      }
+    },
+    {
+      "type": "Microsoft.Network/networkInterfaces",
+      "apiVersion": "2024-05-01",
+      "name": "[format('{0}-nic-relay', parameters('prefijo'))]",
+      "location": "[parameters('ubicacion')]",
+      "tags": "[parameters('etiquetas')]",
+      "properties": {
+        "networkSecurityGroup": {
+          "id": "[resourceId('Microsoft.Network/networkSecurityGroups', format('{0}-nsg-relay', parameters('prefijo')))]"
+        },
+        "ipConfigurations": [
+          {
+            "name": "ipconfig1",
+            "properties": {
+              "subnet": {
+                "id": "[variables('subredRelayId')]"
+              },
+              "privateIPAllocationMethod": "Dynamic",
+              "publicIPAddress": {
+                "id": "[resourceId('Microsoft.Network/publicIPAddresses', format('{0}-pip-relay', parameters('prefijo')))]"
+              }
+            }
+          }
+        ]
+      },
+      "dependsOn": [
+        "[resourceId('Microsoft.Network/publicIPAddresses', format('{0}-pip-relay', parameters('prefijo')))]",
+        "[resourceId('Microsoft.Network/networkSecurityGroups', format('{0}-nsg-relay', parameters('prefijo')))]",
+        "[resourceId('Microsoft.Network/virtualNetworks', variables('nombreRed'))]"
+      ]
+    },
+    {
+      "type": "Microsoft.Compute/virtualMachines",
+      "apiVersion": "2024-07-01",
+      "name": "[variables('nombreRelay')]",
+      "location": "[parameters('ubicacion')]",
+      "tags": "[parameters('etiquetas')]",
+      "plan": "[if(empty(parameters('planRelay')), null(), parameters('planRelay'))]",
+      "properties": {
+        "hardwareProfile": {
+          "vmSize": "[parameters('relayTamano')]"
+        },
+        "storageProfile": {
+          "imageReference": "[parameters('imagenRelay')]",
+          "osDisk": {
+            "createOption": "FromImage",
+            "deleteOption": "Delete",
+            "diskSizeGB": 30,
+            "managedDisk": {
+              "storageAccountType": "StandardSSD_LRS"
+            }
+          }
+        },
+        "osProfile": {
+          "computerName": "[variables('nombreRelay')]",
+          "adminUsername": "[parameters('adminUsuario')]",
+          "customData": "[base64(variables('cloudInitRelay'))]",
+          "linuxConfiguration": {
+            "disablePasswordAuthentication": true,
+            "provisionVMAgent": true,
+            "ssh": {
+              "publicKeys": [
+                {
+                  "path": "[format('/home/{0}/.ssh/authorized_keys', parameters('adminUsuario'))]",
+                  "keyData": "[parameters('relayClaveSshAdmin')]"
+                }
+              ]
+            }
+          }
+        },
+        "networkProfile": {
+          "networkInterfaces": [
+            {
+              "id": "[resourceId('Microsoft.Network/networkInterfaces', format('{0}-nic-relay', parameters('prefijo')))]",
+              "properties": {
+                "deleteOption": "Delete"
+              }
+            }
+          ]
+        },
+        "securityProfile": {
+          "securityType": "TrustedLaunch",
+          "uefiSettings": {
+            "secureBootEnabled": true,
+            "vTpmEnabled": true
+          },
+          "encryptionAtHost": "[if(parameters('cifradoEnHost'), true(), null())]"
+        },
+        "diagnosticsProfile": {
+          "bootDiagnostics": {
+            "enabled": true
+          }
+        }
+      },
+      "dependsOn": [
+        "[resourceId('Microsoft.Network/networkInterfaces', format('{0}-nic-relay', parameters('prefijo')))]"
+      ]
+    }
+  ],
+  "outputs": {
+    "nombreRelay": {
+      "type": "string",
+      "value": "[variables('nombreRelay')]"
+    },
+    "ipPublicaRelay": {
+      "type": "string",
+      "value": "[reference(resourceId('Microsoft.Network/publicIPAddresses', format('{0}-pip-relay', parameters('prefijo'))), '2024-05-01').ipAddress]"
+    },
+    "ipPrivadaRelay": {
+      "type": "string",
+      "value": "[reference(resourceId('Microsoft.Network/networkInterfaces', format('{0}-nic-relay', parameters('prefijo'))), '2024-05-01').ipConfigurations[0].properties.privateIPAddress]"
+    },
+    "puertoTunel": {
+      "type": "int",
+      "value": "[parameters('puertoTunel')]"
+    }
+  }
+}
