@@ -39,7 +39,7 @@ cd azure-ssh-relay-bdi
 cp main.bicepparam.ejemplo main.bicepparam
 ```
 
-Edite `main.bicepparam` y complete `tunelCidrs` (su IP pública de salida, por ejemplo `203.0.113.10/32`) y `relayClaveSshAdmin` (la llave pública del administrador). Después:
+Edite `main.bicepparam` (en Cloud Shell: `code main.bicepparam`) y complete `tunelCidrs` (su IP pública de salida, por ejemplo `203.0.113.10/32`) y `relayClaveSshAdmin` (el contenido de la llave pública del administrador; si no tiene una, `ssh-keygen -t ed25519` genera el archivo `.pub`). Después:
 
 ```bash
 az group create -n rg-intermediario -l <región>
